@@ -275,6 +275,45 @@ app.post('/api/sync', auth, adminOnly, async (req, res, next) => {
   try { res.json(await syncAll(pool, req.body?.clientId)); } catch (e) { next(e); }
 });
 
+
+// ---------- M-Pesa callback (Daraja) ----------
+// POST /mpesa/callback - public, no login. Daraja calls this after STK Push.
+// Saves the callback to Neon and answers Daraja straight away.
+app.post('/mpesa/callback', async (req, res, next) => {
+  try {
+    if (!limit('mpesa-callback:' + req.ip, 60, 60e3)) {
+      return res.status(429).json({ ResultCode: 1, ResultDesc: 'Rate limited' });
+    }
+    const body = req.body || {};
+    const cb = body.Body && body.Body.stkCallback ? body.Body.stkCallback : {};
+    const items = (cb.CallbackMetadata && Array.isArray(cb.CallbackMetadata.Item))
+      ? cb.CallbackMetadata.Item : [];
+    const getItem = (name) => {
+      const found = items.find((i) => i.Name === name);
+      return found ? found.Value : null;
+    };
+    await pool.query(
+      `INSERT INTO mpesa_callbacks
+         (merchant_request_id, checkout_request_id, result_code, result_desc,
+          amount, mpesa_receipt_number, transaction_date, phone_number, raw_body)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
+      [
+        cb.MerchantRequestID || null,
+        cb.CheckoutRequestID || null,
+        cb.ResultCode ?? null,
+        cb.ResultDesc || null,
+        getItem('Amount'),
+        getItem('MpesaReceiptNumber'),
+        getItem('TransactionDate') ? String(getItem('TransactionDate')) : null,
+        getItem('PhoneNumber') ? String(getItem('PhoneNumber')) : null,
+        JSON.stringify(body),
+      ]
+    );
+    console.log('M-Pesa callback saved:', cb.CheckoutRequestID, 'ResultCode:', cb.ResultCode);
+    res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+  } catch (e) { next(e); }
+});
+
 // ---------- static + health ----------
 
 
